@@ -559,6 +559,7 @@ exports.createSale = async (req, res) => {
   }
 };
 
+
 exports.getAllSales = async (req, res) => {
   try {
     const { date_debut, date_fin, statut } = req.query;
@@ -573,54 +574,78 @@ exports.getAllSales = async (req, res) => {
         v.statut,
         client.nom AS client_nom,
         admin.nom AS administrateur_vendeur,
-        COALESCE(SUM(lv.cout_unitaire_achat * lv.quantite), 0)
-          AS cout_total_achat,
+
+        COALESCE(
+          lv.cout_total_achat,
+          0
+        ) AS cout_total_achat,
+
         ROUND(
           v.montant_total -
-          COALESCE(SUM(lv.cout_unitaire_achat * lv.quantite), 0),
+          COALESCE(lv.cout_total_achat, 0),
           2
         ) AS benefice_brut
+
       FROM Ventes v
+
       LEFT JOIN Utilisateurs client
         ON v.client_id = client.id
-      JOIN Utilisateurs admin
+
+      INNER JOIN Utilisateurs admin
         ON v.administrateur_id = admin.id
-      LEFT JOIN Lignes_vente lv
+
+      LEFT JOIN (
+        SELECT
+          vente_id,
+          SUM(
+            cout_unitaire_achat * quantite
+          ) AS cout_total_achat
+        FROM Lignes_vente
+        GROUP BY vente_id
+      ) lv
         ON v.id = lv.vente_id
+
       WHERE 1 = 1
     `;
 
     const params = [];
 
+    // Filtrer par statut
     if (statut) {
       query += ` AND v.statut = ?`;
       params.push(statut.toUpperCase());
     }
 
+    // Filtrer par date de début
     if (date_debut) {
       query += ` AND DATE(v.date_vente) >= ?`;
       params.push(date_debut);
     }
 
+    // Filtrer par date de fin
     if (date_fin) {
       query += ` AND DATE(v.date_vente) <= ?`;
       params.push(date_fin);
     }
 
+    // Trier les ventes de la plus récente à la plus ancienne
     query += `
-      GROUP BY v.id
       ORDER BY v.date_vente DESC
     `;
 
     const [ventes] = await pool.query(query, params);
 
+    // Calculer le chiffre d'affaires total
     const totalCA = ventes.reduce(
-      (total, vente) => total + Number(vente.montant_total),
+      (total, vente) =>
+        total + Number(vente.montant_total || 0),
       0
     );
 
+    // Calculer le bénéfice brut total
     const totalBenefice = ventes.reduce(
-      (total, vente) => total + Number(vente.benefice_brut || 0),
+      (total, vente) =>
+        total + Number(vente.benefice_brut || 0),
       0
     );
 
@@ -641,6 +666,7 @@ exports.getAllSales = async (req, res) => {
     });
   }
 };
+
 
 
 // =====================================================
@@ -746,12 +772,21 @@ exports.getMyPurchases = async (req, res) => {
         v.montant_total,
         v.mode_paiement,
         v.statut,
-        COUNT(lv.id) AS total_articles
+        COALESCE(lv.total_articles, 0) AS total_articles
+
       FROM Ventes v
-      LEFT JOIN Lignes_vente lv
+
+      LEFT JOIN (
+        SELECT
+          vente_id,
+          COUNT(*) AS total_articles
+        FROM Lignes_vente
+        GROUP BY vente_id
+      ) lv
         ON v.id = lv.vente_id
+
       WHERE v.client_id = ?
-      GROUP BY v.id
+
       ORDER BY v.date_vente DESC
     `, [req.user.id]);
 
