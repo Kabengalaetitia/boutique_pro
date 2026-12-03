@@ -49,3 +49,15 @@ backend/uploads/
 # Ressources internes Postman
 backend/.postman/
 backend/postman/
+
+# Sauvegardes et copies de sécurité
+backups/
+*.backup
+
+# Toutes les variantes de fichiers de sauvegarde
+*.backup*
+
+# Scripts de diagnostic locaux
+backend/inventaire_triggers.js
+backend/verifier_triggers_ventes.js
+backend/verifier_verrou_admin.js

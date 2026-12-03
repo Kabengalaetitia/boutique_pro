@@ -5,9 +5,11 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AuthService {
-  // Adresse de l'API Node.js
-  // Pour Flutter Web (Chrome) sur le même ordinateur.
-  static const String baseUrl = 'http://localhost:5000/api';
+// Adresse de l'API Node.js, configurable au moment de la compilation.
+static const String baseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: 'http://localhost:5000/api',
+);
 
   // =====================================================
   // CONNEXION ADMINISTRATEUR OU CLIENT

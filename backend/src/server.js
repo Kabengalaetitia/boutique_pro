@@ -116,11 +116,12 @@ app.use((err, req, res, next) => {
 // ==========================================
 // 5. DÉMARRAGE DU SERVEUR
 // ==========================================
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`\n🚀 Serveur Boutique Pro actif sur : http://localhost:${PORT}`);
+  console.log(`🌐 Réseau local         : http://localhost:${PORT}/api/health`);
   console.log(`🩺 Health Check         : http://localhost:${PORT}/api/health`);
   console.log(`🔒 Authentification     : http://localhost:${PORT}/api/auth`);
-  console.log(`👑 Administrateurs      : http://localhost:${PORT}/api/admins`);
+    console.log(`👑 Administrateurs      : http://localhost:${PORT}/api/admins`);
   console.log(`🏷️  Catégories           : http://localhost:${PORT}/api/categories`);
   console.log(`📦 Catalogue Produits   : http://localhost:${PORT}/api/products`);
   console.log(`📊 Mouvements de Stock  : http://localhost:${PORT}/api/stock/movements`);

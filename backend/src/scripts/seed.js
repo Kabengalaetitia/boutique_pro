@@ -1,3 +1,20 @@
+const dotenv = require('dotenv');
+dotenv.config();
+
+// =====================================================
+// PROTECTION : INTERDIRE LE SEED EN PRODUCTION
+// =====================================================
+const environnement = (process.env.NODE_ENV || 'development').toLowerCase();
+const hoteDB = (process.env.DB_HOST || 'localhost').trim().toLowerCase();
+
+if (
+  environnement === 'production' ||
+  !['localhost', '127.0.0.1', '::1'].includes(hoteDB)
+) {
+  console.error('❌ SEED INTERDIT : environnement de production ou base distante détecté.');
+  process.exit(1);
+}
+
 
 const bcrypt = require('bcryptjs');
 const pool = require('../config/db');

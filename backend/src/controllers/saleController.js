@@ -1,9 +1,6 @@
-
 const pool = require('../config/db');
 
-// =====================================================
-// 1. ENREGISTRER UNE VENTE
-// =====================================================
+
 exports.createSale = async (req, res) => {
   let connection;
   let transactionStarted = false;
@@ -18,7 +15,10 @@ exports.createSale = async (req, res) => {
       articles
     } = req.body;
 
-    // Vérifier le panier
+    // =====================================================
+    // 1. VALIDATION DU PANIER
+    // =====================================================
+
     if (!Array.isArray(articles) || articles.length === 0) {
       return res.status(400).json({
         status: 'error',
@@ -26,9 +26,16 @@ exports.createSale = async (req, res) => {
       });
     }
 
-    // Vérifier le mode de paiement
-    const modesValides = ['ESPECES', 'MOBILE_MONEY', 'CARTE', 'AUTRE'];
-    const modePaiement = String(mode_paiement || '').toUpperCase();
+    const modesValides = [
+      'ESPECES',
+      'MOBILE_MONEY',
+      'CARTE',
+      'AUTRE'
+    ];
+
+    const modePaiement = String(
+      mode_paiement || ''
+    ).toUpperCase();
 
     if (!modesValides.includes(modePaiement)) {
       return res.status(400).json({
@@ -37,7 +44,6 @@ exports.createSale = async (req, res) => {
       });
     }
 
-    // Vérifier le rôle de l'utilisateur connecté
     if (!req.user || !['admin', 'client'].includes(req.user.role)) {
       return res.status(403).json({
         status: 'error',
@@ -45,8 +51,7 @@ exports.createSale = async (req, res) => {
       });
     }
 
-    // Regrouper les articles ayant le même produit
-    // afin d'éviter les doublons dans une même vente.
+    // Regrouper les produits identiques.
     const panier = new Map();
 
     for (const item of articles) {
@@ -65,49 +70,62 @@ exports.createSale = async (req, res) => {
         });
       }
 
-      panier.set(
-        produitId,
-        (panier.get(produitId) || 0) + quantite
-      );
+      const nouvelleQuantite =
+        (panier.get(produitId) || 0) + quantite;
+
+      if (!Number.isSafeInteger(nouvelleQuantite)) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Quantité totale invalide.'
+        });
+      }
+
+      panier.set(produitId, nouvelleQuantite);
     }
+
+    // =====================================================
+    // 2. DEMARRER LA TRANSACTION
+    // =====================================================
 
     await connection.beginTransaction();
     transactionStarted = true;
 
-    // Déterminer l'administrateur responsable de la vente
+    // =====================================================
+    // 3. DETERMINER L'ADMINISTRATEUR RESPONSABLE
+    // =====================================================
+
     let administrateurId;
 
     if (req.user.role === 'admin') {
       administrateurId = req.user.id;
     } else {
-      // Pour une commande effectuée par un client,
-      // rechercher un administrateur actif.
       const [administrateurs] = await connection.query(`
         SELECT id
         FROM Utilisateurs
-        WHERE role = 'admin' AND est_actif = 1
+        WHERE role = 'admin'
+          AND est_actif = 1
         ORDER BY id ASC
         LIMIT 1
       `);
 
       if (administrateurs.length === 0) {
-        await connection.rollback();
-        transactionStarted = false;
-
-        return res.status(400).json({
-          status: 'error',
-          message: 'Aucun administrateur actif ne peut enregistrer cette vente.'
-        });
+        throw new Error(
+          'Aucun administrateur actif ne peut enregistrer cette vente.'
+        );
       }
 
       administrateurId = administrateurs[0].id;
     }
 
-    // Déterminer le client associé à la vente
-    const clientIdFinal =
-      req.user.role === 'client' ? req.user.id : (client_id || null);
+    // =====================================================
+    // 4. DETERMINER ET VERIFIER LE CLIENT
+    // =====================================================
 
-    // Vérifier que le client existe et possède le rôle client
+    const clientIdFinal =
+      req.user.role === 'client'
+        ? req.user.id
+        : (client_id || null);
+
     if (clientIdFinal !== null) {
       const [clients] = await connection.query(`
         SELECT id
@@ -115,25 +133,32 @@ exports.createSale = async (req, res) => {
         WHERE id = ?
           AND role = 'client'
           AND est_actif = 1
+        FOR UPDATE
       `, [clientIdFinal]);
 
       if (clients.length === 0) {
-        await connection.rollback();
-        transactionStarted = false;
-
-        return res.status(400).json({
-          status: 'error',
-          message: 'Le client sélectionné est introuvable ou inactif.'
-        });
+        throw new Error(
+          'Le client sélectionné est introuvable ou inactif.'
+        );
       }
     }
 
-    // Vérifier les produits et calculer les montants
-    const lignesArticlesTraitees = [];
-    let montantTotalVente = 0;
-    let coutTotalAchat = 0;
+    // =====================================================
+    // 5. VERIFIER LES PRODUITS ET CALCULER LES MONTANTS
+    // =====================================================
 
-    for (const [produitId, quantiteDemandee] of panier) {
+    const lignesArticlesTraitees = [];
+
+    let montantTotalCentimes = 0;
+    let coutTotalAchatCentimes = 0;
+
+    // Verrouillage dans un ordre stable pour réduire
+    // les risques de blocages entre transactions.
+    const panierTrie = [...panier.entries()].sort(
+      (a, b) => a[0] - b[0]
+    );
+
+    for (const [produitId, quantiteDemandee] of panierTrie) {
       const [produits] = await connection.query(`
         SELECT
           id,
@@ -147,47 +172,95 @@ exports.createSale = async (req, res) => {
       `, [produitId]);
 
       if (produits.length === 0) {
-        await connection.rollback();
-        transactionStarted = false;
-
-        return res.status(404).json({
-          status: 'error',
-          message: `Produit introuvable (ID : ${produitId}).`
-        });
+        throw new Error(
+          `Produit introuvable (ID : ${produitId}).`
+        );
       }
 
       const produit = produits[0];
 
-      if (Number(produit.stock_actuel) < quantiteDemandee) {
-        await connection.rollback();
-        transactionStarted = false;
+      const stockActuel = Number(produit.stock_actuel);
 
-        return res.status(400).json({
-          status: 'error',
-          message: `Stock insuffisant pour "${produit.nom}". Disponible : ${produit.stock_actuel}, demandé : ${quantiteDemandee}.`
-        });
+      if (
+        !Number.isSafeInteger(quantiteDemandee) ||
+        !Number.isFinite(stockActuel) ||
+        stockActuel < quantiteDemandee
+      ) {
+        throw new Error(
+          `Stock insuffisant pour "${produit.nom}". Disponible : ${produit.stock_actuel}, demandé : ${quantiteDemandee}.`
+        );
       }
 
       const prixVente = Number(produit.prix_vente);
       const prixAchat = Number(produit.prix_achat);
 
-      montantTotalVente += prixVente * quantiteDemandee;
-      coutTotalAchat += prixAchat * quantiteDemandee;
+      if (
+        !Number.isFinite(prixVente) ||
+        !Number.isFinite(prixAchat) ||
+        prixVente <= 0 ||
+        prixAchat < 0
+      ) {
+        throw new Error(
+          `Prix invalide pour le produit "${produit.nom}".`
+        );
+      }
+
+      const prixVenteCentimes = Math.round(prixVente * 100);
+      const prixAchatCentimes = Math.round(prixAchat * 100);
+
+      if (
+        !Number.isSafeInteger(prixVenteCentimes) ||
+        !Number.isSafeInteger(prixAchatCentimes)
+      ) {
+        throw new Error(
+          `Montant invalide pour le produit "${produit.nom}".`
+        );
+      }
+
+      montantTotalCentimes +=
+        prixVenteCentimes * quantiteDemandee;
+
+      coutTotalAchatCentimes +=
+        prixAchatCentimes * quantiteDemandee;
+
+      if (
+        !Number.isSafeInteger(montantTotalCentimes) ||
+        !Number.isSafeInteger(coutTotalAchatCentimes)
+      ) {
+        throw new Error(
+          'Le montant total de la vente est trop élevé.'
+        );
+      }
 
       lignesArticlesTraitees.push({
         produit_id: produit.id,
         nom: produit.nom,
         quantite: quantiteDemandee,
-        prix_unitaire_vente: prixVente,
-        cout_unitaire_achat: prixAchat
+        stock_avant: stockActuel,
+        prix_unitaire_vente: prixVenteCentimes / 100,
+        cout_unitaire_achat: prixAchatCentimes / 100
       });
     }
 
-    // Générer un numéro de facture
+    const montantTotalVente = montantTotalCentimes / 100;
+    const coutTotalAchat = coutTotalAchatCentimes / 100;
+
+    if (
+      !Number.isSafeInteger(montantTotalCentimes) ||
+      montantTotalCentimes <= 0
+    ) {
+      throw new Error(
+        'Le montant total de la vente doit être strictement positif.'
+      );
+    }
+
+    // =====================================================
+    // 6. CREER LA VENTE
+    // =====================================================
+
     const numeroFacture =
       `FAC-${new Date().getFullYear()}-${Date.now()}`;
 
-    // Insérer la vente principale
     const [venteResultat] = await connection.query(`
       INSERT INTO Ventes (
         numero_facture,
@@ -208,11 +281,26 @@ exports.createSale = async (req, res) => {
 
     const venteId = venteResultat.insertId;
 
-    // Insérer les lignes de vente
-    // IMPORTANT :
-    // Les triggers diminuent automatiquement le stock
-    // et enregistrent les mouvements de sortie.
+    if (!venteId) {
+      throw new Error(
+        'Impossible de créer la vente.'
+      );
+    }
+
+    // =====================================================
+    // 7. INSERER LES LIGNES ET GERER LE STOCK
+    // =====================================================
+
     for (const ligne of lignesArticlesTraitees) {
+      const stockAvant = ligne.stock_avant;
+      const stockApres = stockAvant - ligne.quantite;
+
+      if (stockApres < 0) {
+        throw new Error(
+          `Stock insuffisant pour "${ligne.nom}".`
+        );
+      }
+
       await connection.query(`
         INSERT INTO Lignes_vente (
           vente_id,
@@ -229,9 +317,127 @@ exports.createSale = async (req, res) => {
         ligne.prix_unitaire_vente,
         ligne.cout_unitaire_achat
       ]);
+
+      const [miseAJourStock] = await connection.query(`
+        UPDATE Produits
+        SET stock_actuel = ?
+        WHERE id = ?
+          AND stock_actuel = ?
+      `, [
+        stockApres,
+        ligne.produit_id,
+        stockAvant
+      ]);
+
+      if (miseAJourStock.affectedRows !== 1) {
+        throw new Error(
+          `Impossible de mettre à jour le stock du produit "${ligne.nom}".`
+        );
+      }
+
+      await connection.query(`
+        INSERT INTO Mouvements_stock (
+          produit_id,
+          type_mouvement,
+          motif,
+          quantite,
+          stock_avant,
+          stock_apres,
+          administrateur_id
+        )
+        VALUES (?, 'SORTIE', 'VENTE', ?, ?, ?, ?)
+      `, [
+        ligne.produit_id,
+        ligne.quantite,
+        stockAvant,
+        stockApres,
+        administrateurId
+      ]);
     }
 
-    // Enregistrer le paiement
+    // =====================================================
+    // 8. VERIFIER LA VENTE AVANT LE PAIEMENT
+    // =====================================================
+
+    const [ventesPaiement] = await connection.query(`
+      SELECT montant_total, statut
+      FROM Ventes
+      WHERE id = ?
+      FOR UPDATE
+    `, [venteId]);
+
+    if (ventesPaiement.length !== 1) {
+      throw new Error(
+        'Impossible de retrouver la vente pour enregistrer le paiement.'
+      );
+    }
+
+    const ventePaiement = ventesPaiement[0];
+
+    if (ventePaiement.statut !== 'COMPLETEE') {
+      throw new Error(
+        'Paiement interdit : la vente n’est pas complète.'
+      );
+    }
+
+    const montantVenteVerifieCentimes = Math.round(
+      Number(ventePaiement.montant_total) * 100
+    );
+
+    const montantPaiementTexte =
+      montantTotalVente.toFixed(2);
+
+    const montantPaiementCentimes = Math.round(
+      Number(montantPaiementTexte) * 100
+    );
+
+    if (
+      !Number.isSafeInteger(montantVenteVerifieCentimes) ||
+      !Number.isSafeInteger(montantPaiementCentimes) ||
+      montantPaiementCentimes <= 0
+    ) {
+      throw new Error(
+        'Le montant du paiement doit être strictement positif et valide.'
+      );
+    }
+
+    if (
+      montantPaiementCentimes !==
+      montantVenteVerifieCentimes
+    ) {
+      throw new Error(
+        'Le montant du paiement ne correspond pas au total de la vente.'
+      );
+    }
+
+    // =====================================================
+    // 9. VERIFIER LE CUMUL DES PAIEMENTS
+    // =====================================================
+
+    const [paiementsExistants] = await connection.query(`
+      SELECT COALESCE(SUM(montant), 0) AS total_deja_paye
+      FROM Paiements
+      WHERE vente_id = ?
+    `, [venteId]);
+
+    const montantDejaPayeCentimes = Math.round(
+      Number(paiementsExistants[0].total_deja_paye) * 100
+    );
+
+    if (
+      !Number.isSafeInteger(montantDejaPayeCentimes) ||
+      montantDejaPayeCentimes + montantPaiementCentimes >
+        montantVenteVerifieCentimes
+    ) {
+      throw new Error(
+        'Le montant du paiement dépasse le montant total de la vente.'
+      );
+    }
+
+    // =====================================================
+    // 10. ENREGISTRER LE PAIEMENT
+    // =====================================================
+
     await connection.query(`
       INSERT INTO Paiements (
         vente_id,
@@ -242,20 +448,29 @@ exports.createSale = async (req, res) => {
       VALUES (?, ?, ?, ?)
     `, [
       venteId,
-      montantTotalVente.toFixed(2),
+      montantPaiementTexte,
       modePaiement,
       reference_transaction || `PAY_${numeroFacture}`
     ]);
 
-    // Calculer le bénéfice brut
-    const beneficeBrut = montantTotalVente - coutTotalAchat;
+    // =====================================================
+    // 11. CALCULER LE BENEFICE ET LA MARGE
+    // =====================================================
+
+    const beneficeBrutCentimes =
+      montantTotalCentimes - coutTotalAchatCentimes;
+
+    const beneficeBrut = beneficeBrutCentimes / 100;
 
     const margePourcentage =
-      montantTotalVente > 0
-        ? (beneficeBrut / montantTotalVente) * 100
+      montantTotalCentimes > 0
+        ? (beneficeBrutCentimes / montantTotalCentimes) * 100
         : 0;
 
-    // Enregistrer l'action dans l'historique
+    // =====================================================
+    // 12. ENREGISTRER L'HISTORIQUE
+    // =====================================================
+
     await connection.query(`
       INSERT INTO Historiques_actions (
         utilisateur_id,
@@ -279,7 +494,10 @@ exports.createSale = async (req, res) => {
       req.ip || '127.0.0.1'
     ]);
 
-    // Valider la transaction
+    // =====================================================
+    // 13. VALIDER LA TRANSACTION
+    // =====================================================
+
     await connection.commit();
     transactionStarted = false;
 
@@ -291,11 +509,11 @@ exports.createSale = async (req, res) => {
         numero_facture: numeroFacture,
         date: new Date(),
         mode_paiement: modePaiement,
-        total_a_payer: Number(montantTotalVente.toFixed(2)),
+        total_a_payer: montantTotalVente,
 
         ...(req.user.role === 'admin' && {
-          cout_total_achat: Number(coutTotalAchat.toFixed(2)),
-          benefice_brut: Number(beneficeBrut.toFixed(2)),
+          cout_total_achat: coutTotalAchat,
+          benefice_brut: beneficeBrut,
           taux_marge: `${margePourcentage.toFixed(1)} %`
         }),
 
@@ -305,7 +523,10 @@ exports.createSale = async (req, res) => {
           quantite: article.quantite,
           prix_unitaire: article.prix_unitaire_vente,
           sous_total: Number(
-            (article.quantite * article.prix_unitaire_vente).toFixed(2)
+            (
+              article.quantite *
+              article.prix_unitaire_vente
+            ).toFixed(2)
           )
         }))
       }
@@ -313,7 +534,15 @@ exports.createSale = async (req, res) => {
 
   } catch (error) {
     if (connection && transactionStarted) {
-      await connection.rollback();
+      try {
+        await connection.rollback();
+        transactionStarted = false;
+      } catch (rollbackError) {
+        console.error(
+          'Erreur pendant le rollback de createSale :',
+          rollbackError
+        );
+      }
     }
 
     console.error('Erreur createSale :', error);
@@ -330,10 +559,6 @@ exports.createSale = async (req, res) => {
   }
 };
 
-
-// =====================================================
-// 2. CONSULTER TOUTES LES VENTES
-// =====================================================
 exports.getAllSales = async (req, res) => {
   try {
     const { date_debut, date_fin, statut } = req.query;
@@ -562,8 +787,13 @@ exports.cancelSale = async (req, res) => {
     await connection.beginTransaction();
     transactionStarted = true;
 
+    // Verrouiller la vente et récupérer son administrateur.
     const [ventes] = await connection.query(`
-      SELECT id, numero_facture, statut
+      SELECT
+        id,
+        numero_facture,
+        statut,
+        administrateur_id
       FROM Ventes
       WHERE id = ?
       FOR UPDATE
@@ -591,17 +821,112 @@ exports.cancelSale = async (req, res) => {
       });
     }
 
-    // Modifier uniquement le statut.
-    // Le trigger restaurer_stock_apres_annulation :
-    // - remet automatiquement les quantités en stock ;
-    // - ajoute les mouvements d'entrée correspondants.
+    if (vente.statut !== 'COMPLETEE') {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        status: 'error',
+        message: 'Seules les ventes terminées peuvent être annulées.'
+      });
+    }
+
+    // Regrouper les quantités vendues par produit.
+    // Le tri garantit un ordre stable de verrouillage.
+    const [lignes] = await connection.query(`
+      SELECT
+        produit_id,
+        SUM(quantite) AS quantite_totale
+      FROM Lignes_vente
+      WHERE vente_id = ?
+      GROUP BY produit_id
+      ORDER BY produit_id ASC
+    `, [venteId]);
+
+    if (lignes.length === 0) {
+      throw new Error(
+        'Impossible d’annuler cette vente : aucune ligne de vente trouvée.'
+      );
+    }
+
+    // Restaurer le stock et enregistrer chaque mouvement.
+    for (const ligne of lignes) {
+      const produitId = Number(ligne.produit_id);
+      const quantite = Number(ligne.quantite_totale);
+
+      if (
+        !Number.isInteger(produitId) ||
+        !Number.isInteger(quantite) ||
+        quantite <= 0
+      ) {
+        throw new Error(
+          'Données de vente invalides lors de la restauration du stock.'
+        );
+      }
+
+      // Verrouiller le produit.
+      const [produits] = await connection.query(`
+        SELECT id, stock_actuel
+        FROM Produits
+        WHERE id = ?
+        FOR UPDATE
+      `, [produitId]);
+
+      if (produits.length === 0) {
+        throw new Error(
+          `Produit introuvable pendant la restauration (ID : ${produitId}).`
+        );
+      }
+
+      const stockAvant = Number(produits[0].stock_actuel);
+      const stockApres = stockAvant + quantite;
+
+      // Mettre à jour le stock.
+      const [miseAJourStock] = await connection.query(`
+        UPDATE Produits
+        SET stock_actuel = ?
+        WHERE id = ? AND stock_actuel = ?
+      `, [
+        stockApres,
+        produitId,
+        stockAvant
+      ]);
+
+      if (miseAJourStock.affectedRows !== 1) {
+        throw new Error(
+          `Impossible de restaurer le stock du produit ${produitId}.`
+        );
+      }
+
+      // Enregistrer le mouvement d'entrée.
+      await connection.query(`
+        INSERT INTO Mouvements_stock (
+          produit_id,
+          type_mouvement,
+          motif,
+          quantite,
+          stock_avant,
+          stock_apres,
+          administrateur_id
+        )
+        VALUES (?, 'ENTREE', 'ANNULATION_VENTE', ?, ?, ?, ?)
+      `, [
+        produitId,
+        quantite,
+        stockAvant,
+        stockApres,
+        vente.administrateur_id
+      ]);
+    }
+
+    // Modifier le statut après la restauration du stock.
     await connection.query(`
       UPDATE Ventes
       SET statut = 'ANNULEE'
       WHERE id = ?
     `, [venteId]);
 
-    // Enregistrer l'annulation dans l'historique
+    // Enregistrer l'annulation dans l'historique.
     await connection.query(`
       INSERT INTO Historiques_actions (
         utilisateur_id,
@@ -628,12 +953,13 @@ exports.cancelSale = async (req, res) => {
 
     return res.status(200).json({
       status: 'success',
-      message: `La vente ${vente.numero_facture} a été annulée. Le stock a été restauré automatiquement.`
+      message: `La vente ${vente.numero_facture} a été annulée. Le stock a été restauré.`
     });
 
   } catch (error) {
     if (connection && transactionStarted) {
       await connection.rollback();
+      transactionStarted = false;
     }
 
     console.error('Erreur cancelSale :', error);
