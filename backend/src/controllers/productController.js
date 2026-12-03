@@ -1,7 +1,18 @@
 
 const pool = require('../config/db');
 const jwt = require('jsonwebtoken');
+const cloudinary = require('cloudinary').v2;
+const { Readable } = require('stream');
 
+// =====================================================
+// CONFIGURATION CLOUDINARY
+// =====================================================
+
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET
+});
 // =====================================================
 // FONCTION UTILITAIRE : DÉTECTER LE RÔLE DE L'UTILISATEUR
 // =====================================================
@@ -657,27 +668,66 @@ exports.deleteProduct = async (req, res) => {
 // 6. ENVOYER UNE IMAGE DE PRODUIT
 // =====================================================
 
+// =====================================================
+// ENVOYER UNE IMAGE VERS CLOUDINARY
+// =====================================================
+
 exports.uploadProductImage = async (req, res) => {
   try {
-    if (!req.file) {
+    if (!req.file || !req.file.buffer) {
       return res.status(400).json({
         status: 'error',
         message: 'Veuillez sélectionner une image.'
       });
     }
 
+    // Vérifier la configuration Cloudinary
+    if (
+      !process.env.CLOUDINARY_CLOUD_NAME ||
+      !process.env.CLOUDINARY_API_KEY ||
+      !process.env.CLOUDINARY_API_SECRET
+    ) {
+      console.error('Configuration Cloudinary incomplète.');
+
+      return res.status(500).json({
+        status: 'error',
+        message: 'Le service de stockage des images est indisponible.'
+      });
+    }
+
+    // Envoyer le fichier en mémoire vers Cloudinary
+    const result = await new Promise((resolve, reject) => {
+      const uploadStream = cloudinary.uploader.upload_stream(
+        {
+          folder: 'boutique_pro/products',
+          resource_type: 'image'
+        },
+        (error, uploadedImage) => {
+          if (error) {
+            return reject(error);
+          }
+
+          resolve(uploadedImage);
+        }
+      );
+
+      Readable.from([req.file.buffer]).pipe(uploadStream);
+    });
+
+    console.log('Image envoyée vers Cloudinary :', result.public_id);
+
     return res.status(201).json({
       status: 'success',
       message: 'Image envoyée avec succès.',
-      image: `/uploads/products/${req.file.filename}`
+      image: result.secure_url
     });
 
   } catch (error) {
-    console.error('Erreur upload image :', error);
+    console.error('Erreur upload Cloudinary :', error);
 
     return res.status(500).json({
       status: 'error',
-      message: 'Erreur lors de l’envoi de l’image.'
+      message: 'Erreur lors de l’envoi de l’image vers le stockage.'
     });
   }
 };

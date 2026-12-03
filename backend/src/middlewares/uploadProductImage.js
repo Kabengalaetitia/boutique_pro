@@ -1,24 +1,12 @@
+
 const multer = require('multer');
 const path = require('path');
-const fs = require('fs');
-const crypto = require('crypto');
 
-const uploadDirectory = path.join(__dirname, '../../uploads/products');
-fs.mkdirSync(uploadDirectory, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDirectory);
-  },
-  filename: (req, file, cb) => {
-    const extension = path.extname(file.originalname).toLowerCase() || '.jpg';
-    const uniqueName = `${Date.now()}-${crypto.randomUUID()}${extension}`;
-    cb(null, uniqueName);
-  }
-});
+// =====================================================
+// VALIDATION DES IMAGES
+// =====================================================
 
 const fileFilter = (req, file, cb) => {
-  // Log de diagnostic pour voir ce qui arrive réellement
   console.log('--- Fichier reçu ---', {
     originalname: file.originalname,
     mimetype: file.mimetype
@@ -34,7 +22,15 @@ const fileFilter = (req, file, cb) => {
     'image/jfif'
   ];
 
-  const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.jfif'];
+  const allowedExtensions = [
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.avif',
+    '.jfif'
+  ];
+
   const extension = path.extname(file.originalname).toLowerCase();
 
   if (
@@ -42,17 +38,25 @@ const fileFilter = (req, file, cb) => {
     allowedExtensions.includes(extension) ||
     file.mimetype.startsWith('image/')
   ) {
-    cb(null, true);
-  } else {
-    const error = new Error(`Format rejeté : ${file.mimetype} (${file.originalname})`);
-    error.status = 400;
-    error.statusCode = 400;
-    cb(error);
+    return cb(null, true);
   }
+
+  const error = new Error(
+    `Format rejeté : ${file.mimetype} (${file.originalname})`
+  );
+
+  error.status = 400;
+  error.statusCode = 400;
+
+  return cb(error);
 };
 
+// =====================================================
+// STOCKAGE TEMPORAIRE EN MÉMOIRE
+// =====================================================
+
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   fileFilter,
   limits: {
     fileSize: 5 * 1024 * 1024
