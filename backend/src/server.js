@@ -12,6 +12,9 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Configuration du proxy inverse (Render)
+app.set('trust proxy', 1);
+
 // ==========================================
 // 1. MIDDLEWARES GLOBAUX
 // ==========================================
